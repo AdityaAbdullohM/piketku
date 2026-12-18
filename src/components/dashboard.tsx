@@ -1,0 +1,173 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { animate } from "animejs";
+import { addTask, assignTask, createGroup, getDashboard, joinGroup, randomizeTasks, removeTask, requestTaskSwap, resetTasks, respondToTaskSwap, toggleTask } from "@/app/actions";
+import { BrandMark, BrandWordmark } from "@/components/brand";
+import { LogoutButton } from "@/components/logout-button";
+import { useAnimeEntrance } from "@/components/use-anime-entrance";
+
+type User = { id: string; name: string; email: string; image: string };
+type Member = { id: string; name: string | null; email: string | null; image: string | null; points: number };
+type SwapRequest = { id: string; taskId: string; requesterId: string; targetId: string; reason: string | null; status: "pending" | "accepted" | "declined" | "expired" };
+type Task = { id: string; title: string; schedule: string | null; completed: boolean; completedAt: Date | null; completedBy: string | null; order: number; assignments: string[]; swapRequests: SwapRequest[] };
+type Board = { user: { id: string; name: string | null; email: string | null; image: string | null } | null; group: { id: string; name: string; inviteCode: string; role: string; cycleNumber: number } | null; groups: { groupId: string; name: string; inviteCode: string; role: string; cycleNumber: number }[]; members: Member[]; tasks: Task[] };
+const DAYS = ["Semua", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
+const FILTERS = [...DAYS, "Shift Pagi", "Shift Sore", "Tanpa jadwal"];
+
+export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: string }) {
+  const [board, setBoard] = useState<Board | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>();
+  const [filter, setFilter] = useState("Semua");
+  const [mineOnly, setMineOnly] = useState(false);
+  const [dialog, setDialog] = useState<"group" | "join" | "task" | null>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, startTransition] = useTransition();
+  const entranceRef = useAnimeEntrance<HTMLElement>(board ? (board.group ? ".page-header, .progress-card, .task-toolbar, .list-heading, .right-rail > *" : ".topbar, .welcome-card") : null, board?.group?.id ?? (board ? "welcome" : "loading"));
+  const refresh = useCallback(async (groupId?: string) => {
+    try { setBoard(await getDashboard(groupId) as Board); }
+    catch (error) { setNotice(error instanceof Error ? error.message : "Gagal memuat data."); }
+  }, []);
+  useEffect(() => { void refresh(); if (inviteCode) setDialog("join"); }, [refresh, inviteCode]);
+  const run = (action: () => Promise<unknown>, success?: string) => startTransition(async () => {
+    const previous = board;
+    try { const result = await action(); if (success) setNotice(success); const groupId = typeof result === "string" ? result : selectedGroupId; setSelectedGroupId(groupId); await refresh(groupId); setDialog(null); }
+    catch (error) { if (previous) setBoard(previous); setNotice(error instanceof Error ? error.message : "Terjadi kesalahan."); }
+  });
+  const selectGroup = (groupId: string) => { setSelectedGroupId(groupId); void refresh(groupId); };
+  const filtered = useMemo(() => (board?.tasks ?? []).filter((task) => {
+    const matchesDay = filter === "Semua" || (filter === "Tanpa jadwal" ? !task.schedule : task.schedule === filter || task.schedule?.toLowerCase().includes(filter.toLowerCase()));
+    return matchesDay && (!mineOnly || task.assignments.includes(user.id));
+  }), [board, filter, mineOnly, user.id]);
+  const doneCount = filtered.filter((task) => task.completed).length;
+  const percent = filtered.length ? Math.round(doneCount / filtered.length * 100) : 0;
+  const admin = board?.group?.role === "admin";
+  const workloadOrder = board ? [...board.members].sort((left, right) => left.points - right.points || (left.name ?? "").localeCompare(right.name ?? "")) : [];
+
+  if (!board && !notice) return <main className="loading-screen" ref={entranceRef}><BrandMark /><div className="loading-line" />Menyiapkan papan piketmu…</main>;
+  if (!board?.group) return <main className="welcome-screen" ref={entranceRef}>
+    <nav className="topbar"><Brand /><div className="user-chip"><Avatar user={user} /><span>{user.name}</span><LogoutButton /></div></nav>
+    <section className="welcome-card"><div className="welcome-illustration"><div className="sun" /><div className="plant plant-a">✳</div><div className="plant plant-b">✿</div><div className="check-paper"><span>✓</span><i /><i /><i /></div></div>
+      <span className="eyebrow">SELAMAT DATANG DI PIKETKU</span><h1>Rutinitas bareng,<br /><em>jadi lebih ringan.</em></h1><p>Buat ruang piket untuk rumah atau timmu, lalu undang semua orang untuk berbagi tugas.</p>
+      <div className="welcome-actions"><button className="button primary" onClick={() => setDialog("group")}><Icon name="plus" /> Buat grup baru</button><button className="button secondary" onClick={() => setDialog("join")}><Icon name="link" /> Gabung dengan kode</button></div>
+      <div className="tiny-note"><Icon name="spark" /> Gratis dan siap dipakai bersama</div>
+    </section>{notice && <Toast text={notice} onClose={() => setNotice("")} />}{dialog && <Modal mode={dialog} close={() => setDialog(null)} run={run} inviteCode={inviteCode} />}
+  </main>;
+
+  const copyInvite = async () => { await navigator.clipboard.writeText(`${location.origin}/?gabung=${board.group!.inviteCode}`); setNotice("Tautan undangan disalin!"); };
+  return <main className="app-shell" ref={entranceRef}>
+    <aside className="sidebar"><SidebarBrand /><div className="side-section"><span className="side-label">RUANG KAMU</span>{board.groups.map((group) => <button key={group.groupId} className={group.groupId === board.group?.id ? "space-row active" : "space-row"} onClick={() => selectGroup(group.groupId)}><span className="space-dot" />{group.name}</button>)}<div className="space-actions"><button onClick={() => setDialog("group")}><Icon name="plus" /> Buat grup</button><button onClick={() => setDialog("join")}><Icon name="link" /> Gabung grup</button></div></div>
+      <div className="side-spacer" /><div className="sidebar-bottom"><div className="sidebar-user"><Avatar user={user} /><div className="sidebar-user-copy"><strong>{user.name}</strong><span>{admin ? "Koordinator" : "Anggota"}</span></div><LogoutButton /></div></div>
+    </aside>
+    <section className="main-column"><header className="page-header"><div><div className="breadcrumb">RUANG PIKET <span>/</span> <b>{board.group.name.toUpperCase()}</b></div><h1>Papan piket</h1><p>Pilih hari atau shift untuk melihat tugas yang sesuai.</p></div><div className="header-actions"><select className="mobile-group-select" aria-label="Pilih grup" value={board.group.id} onChange={(event) => selectGroup(event.target.value)}>{board.groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}</select><button className="group-action" onClick={() => setDialog("group")} title="Buat grup"><Icon name="plus" /></button><button className="group-action" onClick={() => setDialog("join")} title="Gabung grup"><Icon name="link" /></button><button className="button secondary invite-button" onClick={() => void copyInvite()}><Icon name="link" /> Undang teman</button><button className="user-avatar-button" title={user.name}><Avatar user={user} /></button></div></header>
+      <div className="content-grid"><div className="task-column"><section className="progress-card"><div className="progress-top"><div><span className="eyebrow">PROGRES TUGAS</span><div className="progress-number">{doneCount}<span>dari {filtered.length} selesai</span></div></div><div className="progress-percent">{percent}%</div></div><div className="progress-track" role="progressbar" aria-label="Progres tugas selesai" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div><div className="progress-caption"><span><i className="dot-sage" /> {doneCount} selesai</span><span>{filtered.length - doneCount} tersisa</span></div></section>
+        <div className="task-toolbar"><div className="tabs" role="group" aria-label="Filter jadwal">{FILTERS.map((day) => <button key={day} type="button" aria-pressed={filter === day} className={filter === day ? "tab selected" : "tab"} onClick={() => setFilter(day)}>{day}</button>)}</div><button type="button" aria-pressed={mineOnly} className={mineOnly ? "mine-toggle on" : "mine-toggle"} onClick={() => setMineOnly(!mineOnly)}><span className="toggle-dot" /> Tugas saya</button></div>
+        <div className="task-list"><div className="list-heading"><span>{filter === "Semua" ? "DAFTAR TUGAS" : filter.toUpperCase()}</span><span>{filtered.length} TUGAS</span></div>
+          {filtered.length ? filtered.map((task) => <TaskCard key={task.id} task={task} members={board.members} userId={user.id} admin={!!admin} busy={busy} onToggle={(next) => { setBoard((old) => old ? { ...old, tasks: old.tasks.map((t) => t.id === task.id ? { ...t, completed: next, completedAt: next ? new Date() : null, completedBy: next ? user.id : null } : t) } : old); run(() => toggleTask(board.group!.id, task.id, next)); }} onAssign={(ids) => run(() => assignTask(board.group!.id, task.id, ids))} onRequestSwap={(targetId, reason) => run(() => requestTaskSwap(board.group!.id, task.id, targetId, reason), "Permintaan tukar dikirim.")} onRespondToSwap={(requestId, accept) => run(() => respondToTaskSwap(requestId, accept), accept ? "Tukar piket disetujui." : "Permintaan tukar ditolak.")} onDelete={() => { if (confirm(`Hapus tugas “${task.title}”?`)) run(() => removeTask(board.group!.id, task.id), "Tugas dihapus."); }} />) : <div className="empty-tasks"><span>☼</span><strong>{mineOnly ? "Belum ada tugas untukmu" : "Belum ada tugas di sini"}</strong><p>{mineOnly ? "Coba lihat semua tugas atau minta koordinator menambahkanmu." : "Tambahkan tugas pertamamu untuk mulai mengatur piket."}</p></div>}
+          {admin && <button className="add-task-row" onClick={() => setDialog("task")}><span>＋</span> Tambah tugas baru</button>}
+        </div></div>
+        <aside className="right-rail"><section className="team-card"><div className="rail-heading"><div><span className="eyebrow">ANGGOTA</span><h3>Anggota grup <span>{board.members.length}</span></h3></div><button className="round-icon" onClick={() => void copyInvite()} title="Undang anggota"><Icon name="plus" /></button></div><div className="member-list">{board.members.map((member, index) => <div className="member-row" key={member.id}><Avatar user={{ ...member, name: member.name ?? member.email ?? "Anggota" }} small/><div className="member-copy"><strong>{member.name ?? "Anggota"}{member.id === user.id && <small>Kamu</small>}</strong><span>{board.group?.role === "admin" && index === 0 ? "Koordinator" : "Anggota piket"}</span></div></div>)}</div><button className="invite-link" onClick={() => void copyInvite()}><Icon name="link" /> Bagikan tautan undangan <Icon name="arrow" /></button></section>
+          <section className="fairness-card"><div className="fairness-heading"><div><span className="eyebrow">NERACA TUGAS</span><h3>Beban selesai</h3></div><span>1 tugas = 1 poin</span></div><ol>{workloadOrder.map((member) => <li key={member.id}><span>{member.name ?? member.email ?? "Anggota"}{member.id === user.id && <small>Kamu</small>}</span><b>{member.points}</b></li>)}</ol><p>Pengacakan berikutnya memprioritaskan anggota dengan poin lebih rendah.</p></section>
+          {admin && <section className="admin-card"><div className="admin-heading"><span className="eyebrow">PENGELOLAAN GRUP</span><span className="admin-lock"><Icon name="lock" /></span></div><button onClick={() => run(() => randomizeTasks(board.group!.id), "Tugas dibagikan merata!")}><span className="action-icon green"><Icon name="shuffle" /></span><span><b>Acak pembagian</b><small>Bagikan tugas secara adil</small></span><Icon name="arrow" /></button><button onClick={() => { if (confirm("Reset semua centang untuk memulai siklus baru?")) run(() => resetTasks(board.group!.id), "Siklus baru dimulai."); }}><span className="action-icon neutral"><Icon name="reset" /></span><span><b>Reset siklus</b><small>Hapus semua centang tugas</small></span><Icon name="arrow" /></button></section>}
+        </aside></div>
+      <footer className="page-footer"><span>PIKETKU · JADWAL PIKET</span><button onClick={() => navigator.clipboard.writeText(board.group!.inviteCode).then(() => setNotice("Kode undangan disalin!"))}>KODE GRUP <b>{board.group.inviteCode}</b></button></footer>
+    </section>{notice && <Toast text={notice} onClose={() => setNotice("")} />}{dialog && <Modal mode={dialog} close={() => setDialog(null)} run={run} groupId={board.group?.id} inviteCode={inviteCode} />}
+  </main>;
+}
+
+function TaskCard({
+  task, members, userId, admin, busy, onToggle, onAssign, onRequestSwap, onRespondToSwap, onDelete,
+}: {
+  task: Task;
+  members: Member[];
+  userId: string;
+  admin: boolean;
+  busy: boolean;
+  onToggle: (value: boolean) => void;
+  onAssign: (ids: string[]) => void;
+  onRequestSwap: (targetId: string, reason: string) => void;
+  onRespondToSwap: (requestId: string, accept: boolean) => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [swapOpen, setSwapOpen] = useState(false);
+  const [targetId, setTargetId] = useState("");
+  const [reason, setReason] = useState("");
+  const entranceRef = useAnimeEntrance<HTMLElement>(null);
+  const assigned = members.filter((member) => task.assignments.includes(member.id));
+  const completer = members.find((member) => member.id === task.completedBy);
+  const pendingSwap = task.swapRequests.find((swap) => swap.status === "pending");
+  const incomingSwap = pendingSwap?.targetId === userId ? pendingSwap : undefined;
+  const outgoingSwap = pendingSwap?.requesterId === userId ? pendingSwap : undefined;
+  const acceptedSwap = task.swapRequests.find((swap) => swap.status === "accepted");
+  const availableMembers = members.filter((member) => member.id !== userId && !task.assignments.includes(member.id));
+  const canRequestSwap = task.assignments.includes(userId) && !task.completed && !pendingSwap && !acceptedSwap && availableMembers.length > 0;
+  const requester = members.find((member) => member.id === incomingSwap?.requesterId);
+  const target = members.find((member) => member.id === outgoingSwap?.targetId);
+  const acceptedRequester = members.find((member) => member.id === acceptedSwap?.requesterId);
+  const acceptedTarget = members.find((member) => member.id === acceptedSwap?.targetId);
+  const submitSwap = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!targetId) return;
+    onRequestSwap(targetId, reason);
+    setSwapOpen(false);
+    setTargetId("");
+    setReason("");
+  };
+
+  return <article className={task.completed ? "task-card completed" : "task-card"} ref={entranceRef}>
+    <button className="check-button" type="button" aria-label={task.completed ? "Tandai belum selesai" : "Tandai selesai"} aria-pressed={task.completed} disabled={busy} onClick={(event) => { if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) animate(event.currentTarget, { scale: [1, .92, 1], duration: 260, ease: "out(4)" }); onToggle(!task.completed); }}>{task.completed && <Icon name="check" />}</button>
+    <div className="task-main">
+      <div className="task-title-row"><h3>{task.title}</h3>{task.completed && <span className="done-pill">SELESAI</span>}</div>
+      <div className="task-meta">
+        {task.schedule && <span className="schedule-pill"><Icon name="sun" />{task.schedule}</span>}
+        <span className="assignee-stack">{assigned.slice(0, 3).map((member, i) => <Avatar key={member.id} user={{ ...member, name: member.name ?? "Anggota" }} small overlap={i > 0} />)}{assigned.length > 3 && <i>+{assigned.length - 3}</i>}{assigned.length === 0 && <span className="unassigned">Belum ada petugas</span>}</span>
+        <span className="assignee-names">{task.completed && completer ? `Selesai oleh ${completer.name ?? "Anggota"}` : assigned.map((member) => (member.name ?? "Anggota").split(" ")[0]).join(", ")}{task.completed && task.completedAt && <span className="completion-time"> · pukul {new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" }).format(new Date(task.completedAt))}</span>}</span>
+      </div>
+      {incomingSwap && <div className="swap-response">
+        <div><strong>{requester?.name ?? requester?.email ?? "Anggota"} meminta pengganti</strong>{incomingSwap.reason && <span>{incomingSwap.reason}</span>}</div>
+        <div className="swap-response-actions">
+          <button className="button primary mini" type="button" disabled={busy} onClick={() => onRespondToSwap(incomingSwap.id, true)}>Terima</button>
+          <button className="button secondary mini" type="button" disabled={busy} onClick={() => onRespondToSwap(incomingSwap.id, false)}>Tolak</button>
+        </div>
+      </div>}
+      {outgoingSwap && <p className="swap-status">Menunggu jawaban {target?.name ?? target?.email ?? "anggota"}.</p>}
+      {acceptedSwap && <p className="swap-status">Tukar disetujui: {acceptedTarget?.name ?? acceptedTarget?.email ?? "pengganti"} menggantikan {acceptedRequester?.name ?? acceptedRequester?.email ?? "petugas"} untuk siklus ini.</p>}
+      {canRequestSwap && <div className="swap-request">
+        <button className="swap-trigger" type="button" aria-expanded={swapOpen} onClick={() => setSwapOpen(!swapOpen)}>Minta tukar piket</button>
+        {swapOpen && <form className="swap-form" onSubmit={submitSwap}>
+          <label>Anggota pengganti
+            <select value={targetId} onChange={(event) => setTargetId(event.target.value)} required>
+              <option value="">Pilih anggota</option>
+              {availableMembers.map((member) => <option key={member.id} value={member.id}>{member.name ?? member.email ?? "Anggota"}</option>)}
+            </select>
+          </label>
+          <label>Alasan <span>(opsional)</span>
+            <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={160} placeholder="Contoh: sedang tidak di rumah" />
+          </label>
+          <div className="swap-form-actions">
+            <button className="button primary mini" type="submit" disabled={!targetId || busy}>Kirim permintaan</button>
+            <button className="button secondary mini" type="button" onClick={() => setSwapOpen(false)}>Batal</button>
+          </div>
+        </form>}
+      </div>}
+    </div>
+    {admin && <div className="task-admin-controls"><button className="delete-task-button" title="Hapus tugas" aria-label={`Hapus tugas ${task.title}`} onClick={onDelete}><Icon name="trash" /></button><div className="assign-wrap"><button className="assign-button" onClick={() => setOpen(!open)}><Icon name="people" /> Atur <Icon name="chevron" /></button>{open && <div className="assign-popover"><b>Petugas tugas ini</b>{members.map((member) => <label key={member.id}><input type="checkbox" checked={task.assignments.includes(member.id)} onChange={(event) => onAssign(event.target.checked ? [...task.assignments, member.id] : task.assignments.filter((id) => id !== member.id))} />{member.name ?? member.email}</label>)}<button className="button primary mini" onClick={() => setOpen(false)}>Selesai</button></div>}</div></div>}
+  </article>;
+}
+
+function Modal({ mode, close, run, groupId, inviteCode }: { mode: "group" | "join" | "task"; close: () => void; run: (action: () => Promise<unknown>, success?: string) => void; groupId?: string; inviteCode?: string }) {
+  const [name, setName] = useState(""); const [code, setCode] = useState(inviteCode?.toUpperCase() ?? ""); const [schedule, setSchedule] = useState("");
+  const entranceRef = useAnimeEntrance<HTMLDivElement>(".modal-card", mode);
+  const title = mode === "group" ? "Buat ruang piket" : mode === "join" ? "Gabung ruang" : "Tambah tugas";
+  const submit = (event: React.FormEvent) => { event.preventDefault(); if (mode === "group") run(() => createGroup(name), "Ruang piket berhasil dibuat!"); else if (mode === "join") run(() => joinGroup(code), "Berhasil bergabung!"); else if (groupId) run(() => addTask(groupId, { title: name, schedule }), "Tugas berhasil ditambahkan!"); };
+  return <div className="modal-backdrop" ref={entranceRef} onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}><form className="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" onSubmit={submit}><button type="button" className="modal-close" onClick={close} aria-label="Tutup dialog">×</button><span className="eyebrow">PIKETKU</span><h2 id="modal-title">{title}</h2><p>{mode === "group" ? "Mulai ruang baru dan ajak teman berbagi tugas." : mode === "join" ? "Masukkan kode undangan dari koordinator grup." : "Tambahkan rutinitas kecil yang perlu dikerjakan."}</p>
+    {mode === "join" ? <label className="field-label">Kode undangan<input autoFocus value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="Contoh: 7KD2F8A1" required /></label> : <><label className="field-label">{mode === "task" ? "Nama tugas" : "Nama grup"}<input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={mode === "task" ? "Mis. Menyapu ruang tengah" : "Mis. Piket Rumah Melati"} required minLength={2} maxLength={100} /></label>{mode === "task" && <label className="field-label">Hari / jadwal <select value={schedule} onChange={(e) => setSchedule(e.target.value)}><option value="">Tanpa jadwal khusus</option>{DAYS.slice(1).map((day) => <option key={day}>{day}</option>)}<option>Shift Pagi</option><option>Shift Sore</option></select></label>}</>}
+    <div className="modal-actions"><button type="button" className="button secondary" onClick={close}>Batal</button><button className="button primary" type="submit">{mode === "group" ? "Buat grup" : mode === "join" ? "Gabung grup" : "Simpan tugas"}<Icon name="arrow" /></button></div></form></div>;
+}
+
+function Brand() { return <div className="brand-lockup"><BrandWordmark /></div>; }
+function SidebarBrand() { return <div className="sidebar-brand"><BrandMark className="sidebar-brand-mark" /><span className="sidebar-brand-copy"><strong>piketku</strong><small>PIKET BARENG</small></span></div>; }
+function Avatar({ user, small = false, overlap = false }: { user: { name?: string | null; image?: string | null }; small?: boolean; overlap?: boolean }) { const name = user.name ?? "A"; return user.image ? <img className={`avatar ${small ? "small" : ""} ${overlap ? "overlap" : ""}`} src={user.image} alt={name} referrerPolicy="no-referrer" /> : <span className={`avatar avatar-fallback ${small ? "small" : ""} ${overlap ? "overlap" : ""}`}>{name.split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase()}</span>; }
+function Toast({ text, onClose }: { text: string; onClose: () => void }) { const entranceRef = useAnimeEntrance<HTMLButtonElement>(null, text); return <button className="toast" ref={entranceRef} onClick={onClose}><span>✳</span>{text}<b>×</b></button>; }
+function Icon({ name }: { name: string }) { const paths: Record<string, React.ReactNode> = { plus: <path d="M12 5v14M5 12h14" />, link: <><path d="m10 13 4-4"/><path d="M8 16H6a4 4 0 0 1 0-8h4M16 8h2a4 4 0 1 1 0 8h-4"/></>, logout: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></>, check: <path d="m5 12 4 4L19 6"/>, sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></>, people: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>, arrow: <><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></>, chevron: <path d="m6 9 6 6 6-6"/>, spark: <path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/>, lock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></>, shuffle: <><path d="m18 14 4 4-4 4M18 2l4 4-4 4M2 18h2.5a6 6 0 0 0 4.24-1.76l6.52-6.48A6 6 0 0 1 19.5 8H22M2 6h2.5a6 6 0 0 1 4.24 1.76l1.26 1.25M14 14l1.5 1.5A6 6 0 0 0 19.5 18H22"/></>, reset: <><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16"/><path d="M3 21v-5h5"/></>, trash: <><path d="M3 6h18"/><path d="M8 6V4h8v2m3 0-1 14H6L5 6"/><path d="M10 11v5m4-5v5"/></> }; return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.spark}</svg>; }
