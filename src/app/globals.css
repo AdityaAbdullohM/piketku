@@ -402,6 +402,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .toggle-dot { width: 9px; height: 9px; border-radius: 50%; background: #cbd6d0; }
 .mine-toggle.on { border-color: #b9ddca; background: var(--mint); color: var(--deep); }
 .mine-toggle.on .toggle-dot { background: var(--green); }
+.task-searchbar { display: grid; grid-template-columns: minmax(0, 1fr) 150px 180px; gap: 9px; margin-top: 16px; }
+.task-searchbar input, .task-searchbar select { min-width: 0; height: 39px; padding: 0 11px; border: 1px solid #dce6e0; border-radius: 9px; background: var(--white); color: var(--ink); font: inherit; font-size: 12px; }
+.task-searchbar input::placeholder { color: #84958e; }
+.task-searchbar input:focus, .task-searchbar select:focus { outline: 2px solid #b9ddca; outline-offset: 1px; }
 .task-list { margin-top: 19px; }
 .list-heading {
   display: flex;
@@ -744,6 +748,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .task-toolbar { margin-top: 17px; flex-wrap: wrap; }
   .tabs { width: 100%; order: 2; }
   .mine-toggle { order: 1; margin-left: auto; }
+  .task-searchbar { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 12px; }
+  .task-searchbar input { grid-column: 1 / -1; }
+  .task-searchbar input, .task-searchbar select { padding: 0 8px; font-size: 11px; }
   .task-list { margin-top: 12px; }
   .progress-card { padding: 16px 17px 13px; }
   .task-card { min-height: 68px; }

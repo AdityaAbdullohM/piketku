@@ -20,6 +20,9 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
   const [board, setBoard] = useState<Board | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string>();
   const [filter, setFilter] = useState("Semua");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "open" | "completed">("all");
+  const [memberFilter, setMemberFilter] = useState("all");
   const [mineOnly, setMineOnly] = useState(false);
   const [dialog, setDialog] = useState<"group" | "join" | "task" | null>(null);
   const [notice, setNotice] = useState("");
@@ -36,7 +39,7 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
   useEffect(() => { void refresh(); if (inviteCode) setDialog("join"); }, [refresh, inviteCode]);
   const run = (action: () => Promise<unknown>, success?: string) => startTransition(async () => {
     const previous = board;
-    try { const result = await action(); if (success) setNotice(success); const groupId = typeof result === "string" ? result : selectedGroupId; if (typeof result === "string" && result !== board?.group?.id) { setHistoryOpen(false); setHistoryRows([]); setHistoryCycle(""); } setSelectedGroupId(groupId); await refresh(groupId); setDialog(null); }
+    try { const result = await action(); if (success) setNotice(success); const groupId = typeof result === "string" ? result : selectedGroupId; if (typeof result === "string" && result !== board?.group?.id) { setHistoryOpen(false); setHistoryRows([]); setHistoryCycle(""); setMemberFilter("all"); } setSelectedGroupId(groupId); await refresh(groupId); setDialog(null); }
     catch (error) { if (previous) setBoard(previous); setNotice(error instanceof Error ? error.message : "Terjadi kesalahan."); }
   });
   const selectGroup = (groupId: string) => {
@@ -44,6 +47,7 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
     setHistoryOpen(false);
     setHistoryRows([]);
     setHistoryCycle("");
+    setMemberFilter("all");
     void refresh(groupId);
   };
   const loadHistory = async (cycleNumber: number) => {
@@ -59,12 +63,30 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
       setHistoryBusy(false);
     }
   };
+  const normalizedQuery = searchQuery.trim().toLowerCase();
   const filtered = useMemo(() => (board?.tasks ?? []).filter((task) => {
     const matchesDay = filter === "Semua" || (filter === "Tanpa jadwal" ? !task.schedule : task.schedule === filter || task.schedule?.toLowerCase().includes(filter.toLowerCase()));
-    return matchesDay && (!mineOnly || task.assignments.includes(user.id));
-  }), [board, filter, mineOnly, user.id]);
+    const matchesSearch = !normalizedQuery || task.title.toLowerCase().includes(normalizedQuery) || task.schedule?.toLowerCase().includes(normalizedQuery);
+    const matchesStatus = statusFilter === "all" || (statusFilter === "completed" ? task.completed : !task.completed);
+    const matchesMember = memberFilter === "all" || task.assignments.includes(memberFilter);
+    return matchesDay && matchesSearch && matchesStatus && matchesMember && (!mineOnly || task.assignments.includes(user.id));
+  }), [board, filter, memberFilter, mineOnly, normalizedQuery, statusFilter, user.id]);
   const doneCount = filtered.filter((task) => task.completed).length;
   const percent = filtered.length ? Math.round(doneCount / filtered.length * 100) : 0;
+  const emptyTitle = searchQuery.trim()
+    ? "Tugas tidak ditemukan"
+    : statusFilter !== "all"
+      ? "Tidak ada tugas dengan status ini"
+      : memberFilter !== "all"
+        ? "Tidak ada tugas untuk anggota ini"
+        : mineOnly
+          ? "Belum ada tugas untukmu"
+          : "Belum ada tugas di sini";
+  const emptyDescription = searchQuery.trim() || statusFilter !== "all" || memberFilter !== "all"
+    ? "Coba ubah pencarian atau filter yang dipilih."
+    : mineOnly
+      ? "Coba lihat semua tugas atau minta koordinator menambahkanmu."
+      : "Tambahkan tugas pertamamu untuk mulai mengatur piket.";
   const admin = board?.group?.role === "admin";
   const workloadOrder = board ? [...board.members].sort((left, right) => left.points - right.points || (left.name ?? "").localeCompare(right.name ?? "")) : [];
 
@@ -85,9 +107,21 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
     </aside>
     <section className="main-column"><header className="page-header"><div><div className="breadcrumb">RUANG PIKET <span>/</span> <b>{board.group.name.toUpperCase()}</b></div><h1>Papan piket</h1><p>Pilih hari atau shift untuk melihat tugas yang sesuai.</p></div><div className="header-actions"><select className="mobile-group-select" aria-label="Pilih grup" value={board.group.id} onChange={(event) => selectGroup(event.target.value)}>{board.groups.map((group) => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}</select><button className="group-action" onClick={() => setDialog("group")} title="Buat grup"><Icon name="plus" /></button><button className="group-action" onClick={() => setDialog("join")} title="Gabung grup"><Icon name="link" /></button><button className="button secondary invite-button" onClick={() => void copyInvite()}><Icon name="link" /> Undang teman</button><button className="user-avatar-button" title={user.name}><Avatar user={user} /></button></div></header>
       <div className="content-grid"><div className="task-column"><section className="progress-card"><div className="progress-top"><div><span className="eyebrow">PROGRES TUGAS</span><div className="progress-number">{doneCount}<span>dari {filtered.length} selesai</span></div></div><div className="progress-percent">{percent}%</div></div><div className="progress-track" role="progressbar" aria-label="Progres tugas selesai" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div><div className="progress-caption"><span><i className="dot-sage" /> {doneCount} selesai</span><span>{filtered.length - doneCount} tersisa</span></div></section>
+        <div className="task-searchbar">
+          <input type="search" aria-label="Cari nama tugas atau jadwal" placeholder="Cari nama tugas atau jadwal…" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} />
+          <select aria-label="Filter status tugas" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value === "open" || event.target.value === "completed" ? event.target.value : "all")}>
+            <option value="all">Semua status</option>
+            <option value="open">Belum selesai</option>
+            <option value="completed">Selesai</option>
+          </select>
+          <select aria-label="Filter berdasarkan anggota" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)}>
+            <option value="all">Semua anggota</option>
+            {board.members.map((member) => <option key={member.id} value={member.id}>{member.name ?? member.email ?? "Anggota"}</option>)}
+          </select>
+        </div>
         <div className="task-toolbar"><div className="tabs" role="group" aria-label="Filter jadwal">{FILTERS.map((day) => <button key={day} type="button" aria-pressed={filter === day} className={filter === day ? "tab selected" : "tab"} onClick={() => setFilter(day)}>{day}</button>)}</div><button type="button" aria-pressed={mineOnly} className={mineOnly ? "mine-toggle on" : "mine-toggle"} onClick={() => setMineOnly(!mineOnly)}><span className="toggle-dot" /> Tugas saya</button></div>
-        <div className="task-list"><div className="list-heading"><span>{filter === "Semua" ? "DAFTAR TUGAS" : filter.toUpperCase()}</span><span>{filtered.length} TUGAS</span></div>
-          {filtered.length ? filtered.map((task) => <TaskCard key={task.id} task={task} members={board.members} userId={user.id} admin={!!admin} busy={busy} onToggle={(next) => { setBoard((old) => old ? { ...old, tasks: old.tasks.map((t) => t.id === task.id ? { ...t, completed: next, completedAt: next ? new Date() : null, completedBy: next ? user.id : null } : t) } : old); run(() => toggleTask(board.group!.id, task.id, next)); }} onAssign={(ids) => run(() => assignTask(board.group!.id, task.id, ids))} onRequestSwap={(targetId, reason) => run(() => requestTaskSwap(board.group!.id, task.id, targetId, reason), "Permintaan tukar dikirim.")} onRespondToSwap={(requestId, accept) => run(() => respondToTaskSwap(requestId, accept), accept ? "Tukar piket disetujui." : "Permintaan tukar ditolak.")} onDelete={() => { if (confirm(`Hapus tugas “${task.title}”?`)) run(() => removeTask(board.group!.id, task.id), "Tugas dihapus."); }} />) : <div className="empty-tasks"><span>☼</span><strong>{mineOnly ? "Belum ada tugas untukmu" : "Belum ada tugas di sini"}</strong><p>{mineOnly ? "Coba lihat semua tugas atau minta koordinator menambahkanmu." : "Tambahkan tugas pertamamu untuk mulai mengatur piket."}</p></div>}
+        <div className="task-list"><div className="list-heading"><span>{searchQuery.trim() || statusFilter !== "all" || memberFilter !== "all" ? "HASIL FILTER" : filter === "Semua" ? "DAFTAR TUGAS" : filter.toUpperCase()}</span><span>{filtered.length} TUGAS</span></div>
+          {filtered.length ? filtered.map((task) => <TaskCard key={task.id} task={task} members={board.members} userId={user.id} admin={!!admin} busy={busy} onToggle={(next) => { setBoard((old) => old ? { ...old, tasks: old.tasks.map((t) => t.id === task.id ? { ...t, completed: next, completedAt: next ? new Date() : null, completedBy: next ? user.id : null } : t) } : old); run(() => toggleTask(board.group!.id, task.id, next)); }} onAssign={(ids) => run(() => assignTask(board.group!.id, task.id, ids))} onRequestSwap={(targetId, reason) => run(() => requestTaskSwap(board.group!.id, task.id, targetId, reason), "Permintaan tukar dikirim.")} onRespondToSwap={(requestId, accept) => run(() => respondToTaskSwap(requestId, accept), accept ? "Tukar piket disetujui." : "Permintaan tukar ditolak.")} onDelete={() => { if (confirm(`Hapus tugas “${task.title}”?`)) run(() => removeTask(board.group!.id, task.id), "Tugas dihapus."); }} />) : <div className="empty-tasks"><span>☼</span><strong>{emptyTitle}</strong><p>{emptyDescription}</p></div>}
           {admin && <button className="add-task-row" onClick={() => setDialog("task")}><span>＋</span> Tambah tugas baru</button>}
         </div>
         {board.group.cycleNumber > 1 && <section className="history-card">
