@@ -82,6 +82,9 @@ export const dutySwapRequests = pgTable("duty_swap_requests", {
   reason: text("reason"),
   status: dutySwapStatus("status").notNull().default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true })
+    .default(sql`now() + interval '24 hours'`)
+    .notNull(),
   respondedAt: timestamp("responded_at", { withTimezone: true }),
 }, (table) => [
   index("duty_swap_requests_group_cycle_idx").on(table.groupId, table.cycleNumber),

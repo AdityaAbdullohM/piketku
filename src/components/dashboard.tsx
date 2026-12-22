@@ -2,15 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { animate } from "animejs";
-import { addTask, assignTask, createGroup, getDashboard, joinGroup, randomizeTasks, removeTask, requestTaskSwap, resetTasks, respondToTaskSwap, toggleTask } from "@/app/actions";
+import { addTask, assignTask, createGroup, getCycleHistory, getDashboard, joinGroup, randomizeTasks, removeTask, requestTaskSwap, resetTasks, respondToTaskSwap, toggleTask } from "@/app/actions";
 import { BrandMark, BrandWordmark } from "@/components/brand";
 import { LogoutButton } from "@/components/logout-button";
 import { useAnimeEntrance } from "@/components/use-anime-entrance";
 
 type User = { id: string; name: string; email: string; image: string };
 type Member = { id: string; name: string | null; email: string | null; image: string | null; points: number };
-type SwapRequest = { id: string; taskId: string; requesterId: string; targetId: string; reason: string | null; status: "pending" | "accepted" | "declined" | "expired" };
+type SwapRequest = { id: string; taskId: string; requesterId: string; targetId: string; reason: string | null; status: "pending" | "accepted" | "declined" | "expired"; expiresAt: Date };
 type Task = { id: string; title: string; schedule: string | null; completed: boolean; completedAt: Date | null; completedBy: string | null; order: number; assignments: string[]; swapRequests: SwapRequest[] };
+type CycleCompletion = { taskId: string; taskTitle: string; memberName: string | null; points: number; completedAt: Date };
 type Board = { user: { id: string; name: string | null; email: string | null; image: string | null } | null; group: { id: string; name: string; inviteCode: string; role: string; cycleNumber: number } | null; groups: { groupId: string; name: string; inviteCode: string; role: string; cycleNumber: number }[]; members: Member[]; tasks: Task[] };
 const DAYS = ["Semua", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
 const FILTERS = [...DAYS, "Shift Pagi", "Shift Sore", "Tanpa jadwal"];
@@ -23,6 +24,10 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
   const [dialog, setDialog] = useState<"group" | "join" | "task" | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, startTransition] = useTransition();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyCycle, setHistoryCycle] = useState("");
+  const [historyRows, setHistoryRows] = useState<CycleCompletion[]>([]);
+  const [historyBusy, setHistoryBusy] = useState(false);
   const entranceRef = useAnimeEntrance<HTMLElement>(board ? (board.group ? ".page-header, .progress-card, .task-toolbar, .list-heading, .right-rail > *" : ".topbar, .welcome-card") : null, board?.group?.id ?? (board ? "welcome" : "loading"));
   const refresh = useCallback(async (groupId?: string) => {
     try { setBoard(await getDashboard(groupId) as Board); }
@@ -31,10 +36,29 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
   useEffect(() => { void refresh(); if (inviteCode) setDialog("join"); }, [refresh, inviteCode]);
   const run = (action: () => Promise<unknown>, success?: string) => startTransition(async () => {
     const previous = board;
-    try { const result = await action(); if (success) setNotice(success); const groupId = typeof result === "string" ? result : selectedGroupId; setSelectedGroupId(groupId); await refresh(groupId); setDialog(null); }
+    try { const result = await action(); if (success) setNotice(success); const groupId = typeof result === "string" ? result : selectedGroupId; if (typeof result === "string" && result !== board?.group?.id) { setHistoryOpen(false); setHistoryRows([]); setHistoryCycle(""); } setSelectedGroupId(groupId); await refresh(groupId); setDialog(null); }
     catch (error) { if (previous) setBoard(previous); setNotice(error instanceof Error ? error.message : "Terjadi kesalahan."); }
   });
-  const selectGroup = (groupId: string) => { setSelectedGroupId(groupId); void refresh(groupId); };
+  const selectGroup = (groupId: string) => {
+    setSelectedGroupId(groupId);
+    setHistoryOpen(false);
+    setHistoryRows([]);
+    setHistoryCycle("");
+    void refresh(groupId);
+  };
+  const loadHistory = async (cycleNumber: number) => {
+    if (!board?.group) return;
+    setHistoryBusy(true);
+    setHistoryRows([]);
+    try {
+      setHistoryRows(await getCycleHistory(board.group.id, cycleNumber) as CycleCompletion[]);
+      setHistoryCycle(String(cycleNumber));
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Gagal memuat riwayat siklus.");
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
   const filtered = useMemo(() => (board?.tasks ?? []).filter((task) => {
     const matchesDay = filter === "Semua" || (filter === "Tanpa jadwal" ? !task.schedule : task.schedule === filter || task.schedule?.toLowerCase().includes(filter.toLowerCase()));
     return matchesDay && (!mineOnly || task.assignments.includes(user.id));
@@ -65,7 +89,36 @@ export function Dashboard({ user, inviteCode }: { user: User; inviteCode?: strin
         <div className="task-list"><div className="list-heading"><span>{filter === "Semua" ? "DAFTAR TUGAS" : filter.toUpperCase()}</span><span>{filtered.length} TUGAS</span></div>
           {filtered.length ? filtered.map((task) => <TaskCard key={task.id} task={task} members={board.members} userId={user.id} admin={!!admin} busy={busy} onToggle={(next) => { setBoard((old) => old ? { ...old, tasks: old.tasks.map((t) => t.id === task.id ? { ...t, completed: next, completedAt: next ? new Date() : null, completedBy: next ? user.id : null } : t) } : old); run(() => toggleTask(board.group!.id, task.id, next)); }} onAssign={(ids) => run(() => assignTask(board.group!.id, task.id, ids))} onRequestSwap={(targetId, reason) => run(() => requestTaskSwap(board.group!.id, task.id, targetId, reason), "Permintaan tukar dikirim.")} onRespondToSwap={(requestId, accept) => run(() => respondToTaskSwap(requestId, accept), accept ? "Tukar piket disetujui." : "Permintaan tukar ditolak.")} onDelete={() => { if (confirm(`Hapus tugas “${task.title}”?`)) run(() => removeTask(board.group!.id, task.id), "Tugas dihapus."); }} />) : <div className="empty-tasks"><span>☼</span><strong>{mineOnly ? "Belum ada tugas untukmu" : "Belum ada tugas di sini"}</strong><p>{mineOnly ? "Coba lihat semua tugas atau minta koordinator menambahkanmu." : "Tambahkan tugas pertamamu untuk mulai mengatur piket."}</p></div>}
           {admin && <button className="add-task-row" onClick={() => setDialog("task")}><span>＋</span> Tambah tugas baru</button>}
-        </div></div>
+        </div>
+        {board.group.cycleNumber > 1 && <section className="history-card">
+          <div className="history-heading"><div><span className="eyebrow">ARSIP PIKET</span><h3>Riwayat siklus</h3></div>
+            <button type="button" className="history-toggle" aria-expanded={historyOpen} onClick={() => {
+              if (historyOpen) { setHistoryOpen(false); return; }
+              const previousCycle = board.group!.cycleNumber - 1;
+              setHistoryOpen(true);
+              setHistoryCycle(String(previousCycle));
+              void loadHistory(previousCycle);
+            }}>{historyOpen ? "Tutup" : "Lihat riwayat"}</button>
+          </div>
+          {historyOpen && <>
+            <form className="history-controls" onSubmit={(event) => {
+              event.preventDefault();
+              const cycleNumber = Number(historyCycle);
+              if (Number.isInteger(cycleNumber)) void loadHistory(cycleNumber);
+            }}>
+              <label htmlFor="history-cycle-number">Siklus</label>
+              <input id="history-cycle-number" type="number" min={1} max={board.group.cycleNumber - 1} required value={historyCycle} onChange={(event) => setHistoryCycle(event.target.value)} />
+              <button className="button secondary" type="submit" disabled={historyBusy || !historyCycle}>{historyBusy ? "Memuat…" : "Tampilkan"}</button>
+            </form>
+            {historyBusy ? <p className="history-empty">Memuat riwayat…</p> : historyRows.length ? <ol className="history-list">
+              {historyRows.map((completion) => <li key={`${completion.taskId}-${completion.completedAt}`}>
+                <div><strong>{completion.taskTitle}</strong><span>{completion.memberName ?? "Anggota"} · {completion.points} poin</span></div>
+                <time dateTime={new Date(completion.completedAt).toISOString()}>{new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" }).format(new Date(completion.completedAt))}</time>
+              </li>)}
+            </ol> : <p className="history-empty">Belum ada tugas selesai pada siklus ini.</p>}
+          </>}
+        </section>}
+        </div>
         <aside className="right-rail"><section className="team-card"><div className="rail-heading"><div><span className="eyebrow">ANGGOTA</span><h3>Anggota grup <span>{board.members.length}</span></h3></div><button className="round-icon" onClick={() => void copyInvite()} title="Undang anggota"><Icon name="plus" /></button></div><div className="member-list">{board.members.map((member, index) => <div className="member-row" key={member.id}><Avatar user={{ ...member, name: member.name ?? member.email ?? "Anggota" }} small/><div className="member-copy"><strong>{member.name ?? "Anggota"}{member.id === user.id && <small>Kamu</small>}</strong><span>{board.group?.role === "admin" && index === 0 ? "Koordinator" : "Anggota piket"}</span></div></div>)}</div><button className="invite-link" onClick={() => void copyInvite()}><Icon name="link" /> Bagikan tautan undangan <Icon name="arrow" /></button></section>
           <section className="fairness-card"><div className="fairness-heading"><div><span className="eyebrow">NERACA TUGAS</span><h3>Beban selesai</h3></div><span>1 tugas = 1 poin</span></div><ol>{workloadOrder.map((member) => <li key={member.id}><span>{member.name ?? member.email ?? "Anggota"}{member.id === user.id && <small>Kamu</small>}</span><b>{member.points}</b></li>)}</ol><p>Pengacakan berikutnya memprioritaskan anggota dengan poin lebih rendah.</p></section>
           {admin && <section className="admin-card"><div className="admin-heading"><span className="eyebrow">PENGELOLAAN GRUP</span><span className="admin-lock"><Icon name="lock" /></span></div><button onClick={() => run(() => randomizeTasks(board.group!.id), "Tugas dibagikan merata!")}><span className="action-icon green"><Icon name="shuffle" /></span><span><b>Acak pembagian</b><small>Bagikan tugas secara adil</small></span><Icon name="arrow" /></button><button onClick={() => { if (confirm("Reset semua centang untuk memulai siklus baru?")) run(() => resetTasks(board.group!.id), "Siklus baru dimulai."); }}><span className="action-icon neutral"><Icon name="reset" /></span><span><b>Reset siklus</b><small>Hapus semua centang tugas</small></span><Icon name="arrow" /></button></section>}
@@ -99,6 +152,9 @@ function TaskCard({
   const pendingSwap = task.swapRequests.find((swap) => swap.status === "pending");
   const incomingSwap = pendingSwap?.targetId === userId ? pendingSwap : undefined;
   const outgoingSwap = pendingSwap?.requesterId === userId ? pendingSwap : undefined;
+  const swapExpiration = incomingSwap || outgoingSwap
+    ? new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit" }).format(new Date((incomingSwap ?? outgoingSwap)!.expiresAt))
+    : null;
   const acceptedSwap = task.swapRequests.find((swap) => swap.status === "accepted");
   const availableMembers = members.filter((member) => member.id !== userId && !task.assignments.includes(member.id));
   const canRequestSwap = task.assignments.includes(userId) && !task.completed && !pendingSwap && !acceptedSwap && availableMembers.length > 0;
@@ -131,7 +187,7 @@ function TaskCard({
           <button className="button secondary mini" type="button" disabled={busy} onClick={() => onRespondToSwap(incomingSwap.id, false)}>Tolak</button>
         </div>
       </div>}
-      {outgoingSwap && <p className="swap-status">Menunggu jawaban {target?.name ?? target?.email ?? "anggota"}.</p>}
+      {outgoingSwap && <p className="swap-status">Menunggu jawaban {target?.name ?? target?.email ?? "anggota"} sampai pukul {swapExpiration}.</p>}
       {acceptedSwap && <p className="swap-status">Tukar disetujui: {acceptedTarget?.name ?? acceptedTarget?.email ?? "pengganti"} menggantikan {acceptedRequester?.name ?? acceptedRequester?.email ?? "petugas"} untuk siklus ini.</p>}
       {canRequestSwap && <div className="swap-request">
         <button className="swap-trigger" type="button" aria-expanded={swapOpen} onClick={() => setSwapOpen(!swapOpen)}>Minta tukar piket</button>

@@ -1,6 +1,6 @@
 "use server";
 
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { auth } from "@/auth";
@@ -16,7 +16,12 @@ const taskSwapInput = z.object({
   reason: z.string().trim().max(160).optional(),
 });
 const swapResponseInput = z.object({ requestId: z.string().uuid(), accept: z.boolean() });
+const cycleHistoryInput = z.object({
+  groupId: z.string().uuid(),
+  cycleNumber: z.number().int().min(1),
+});
 type AppDatabase = NonNullable<typeof db>;
+const TASK_SWAP_EXPIRATION_MS = 24 * 60 * 60 * 1000;
 
 async function context() {
   const session = await auth();
@@ -53,6 +58,9 @@ async function effectiveAssignees(database: AppDatabase, taskId: string, cycleNu
 
 export async function getDashboard(selectedGroupId?: string) {
   const { userId, db } = await context();
+  const now = new Date();
+  await db.update(dutySwapRequests).set({ status: "expired", respondedAt: now })
+    .where(and(eq(dutySwapRequests.status, "pending"), lt(dutySwapRequests.expiresAt, now)));
   const memberships = await db.select({
     groupId: groupMembers.groupId,
     role: groupMembers.role,
@@ -99,6 +107,34 @@ export async function getDashboard(selectedGroupId?: string) {
       return { ...task, assignments: [...assigneeIds], swapRequests: taskSwaps };
     }),
   };
+}
+
+export async function getCycleHistory(groupId: string, cycleNumber: number) {
+  const parsed = cycleHistoryInput.safeParse({ groupId, cycleNumber });
+  if (!parsed.success) throw new Error("Siklus riwayat tidak valid.");
+  const { db, userId } = await context();
+  await requireMember(parsed.data.groupId, userId);
+
+  const [group] = await db.select({ cycleNumber: groups.cycleNumber })
+    .from(groups).where(eq(groups.id, parsed.data.groupId)).limit(1);
+  if (!group || parsed.data.cycleNumber >= group.cycleNumber) {
+    throw new Error("Riwayat hanya tersedia untuk siklus yang sudah berlalu.");
+  }
+
+  return db.select({
+    taskId: dutyTaskCompletions.taskId,
+    taskTitle: dutyTasks.title,
+    memberName: users.name,
+    points: dutyTaskCompletions.points,
+    completedAt: dutyTaskCompletions.completedAt,
+  }).from(dutyTaskCompletions)
+    .innerJoin(dutyTasks, eq(dutyTaskCompletions.taskId, dutyTasks.id))
+    .innerJoin(users, eq(dutyTaskCompletions.userId, users.id))
+    .where(and(
+      eq(dutyTasks.groupId, parsed.data.groupId),
+      eq(dutyTaskCompletions.cycleNumber, parsed.data.cycleNumber),
+    ))
+    .orderBy(asc(dutyTaskCompletions.completedAt));
 }
 
 export async function createGroup(name: string) {
@@ -182,6 +218,7 @@ export async function requestTaskSwap(groupId: string, taskId: string, targetId:
     requesterId: userId,
     targetId: target.userId,
     reason: parsed.data.reason || null,
+    expiresAt: new Date(Date.now() + TASK_SWAP_EXPIRATION_MS),
   });
   revalidatePath("/");
 }
@@ -196,6 +233,12 @@ export async function respondToTaskSwap(requestId: string, accept: boolean) {
   await requireMember(request.groupId, userId);
   if (request.targetId !== userId) throw new Error("Hanya anggota yang diminta yang dapat merespons.");
   if (request.status !== "pending") throw new Error("Permintaan ini sudah tidak menunggu respons.");
+  if (request.expiresAt <= new Date()) {
+    await db.update(dutySwapRequests).set({ status: "expired", respondedAt: new Date() })
+      .where(and(eq(dutySwapRequests.id, request.id), eq(dutySwapRequests.status, "pending")));
+    revalidatePath("/");
+    throw new Error("Permintaan tukar sudah kedaluwarsa.");
+  }
 
   const [task] = await db.select({
     id: dutyTasks.id,
