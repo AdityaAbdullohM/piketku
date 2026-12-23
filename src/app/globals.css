@@ -463,6 +463,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .unassigned { font-size: 11px; color: #84958e; }
 .assignee-names { font-size: 11px; color: #71838a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .completion-time { color: var(--green); }
+.deadline-label, .deadline-overdue { margin: 7px 0 0; font-size: 11px; color: #71838a; }
+.deadline-overdue { color: #b85a45; font-weight: 700; }
+.proof-summary { margin: 7px 0 0; font-size: 11px; color: #71838a; }
+.proof-summary a { color: var(--green); font-weight: 700; }
+.proof-control { margin-top: 6px; }
 .swap-request { margin-top: 9px; }
 .swap-trigger {
   border: 0;
@@ -612,6 +617,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .round-icon .icon { width: 15px; }
 .member-list { margin-top: 16px; }
 .member-row { display: flex; align-items: center; gap: 9px; margin: 12px 0; }
+.notification-item { width: 100%; border: 0; border-radius: 8px; padding: 8px; background: transparent; text-align: left; }
+.notification-unread { background: #f1f7f2; }
 .member-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .member-copy strong { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .member-copy strong small { font-size: 10px; color: var(--deep); background: var(--mint); padding: 2px 5px; border-radius: 5px; margin-left: 5px; }

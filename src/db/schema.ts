@@ -4,6 +4,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const dutySwapStatus = pgEnum("duty_swap_status", ["pending", "accepted", "declined", "expired"]);
+export const appNotificationType = pgEnum("app_notification_type", ["swap_request", "swap_response", "task_reminder", "cycle_reset", "task_completed"]);
 
 export const users = pgTable("users", {
   id: text("id").primaryKey(),
@@ -38,6 +39,8 @@ export const groups = pgTable("groups", {
   createdBy: text("created_by").notNull().references(() => users.id),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   cycleNumber: integer("cycle_number").notNull().default(1),
+  cycleInterval: text("cycle_interval", { enum: ["manual", "daily", "weekly", "monthly"] }).notNull().default("manual"),
+  nextCycleAt: timestamp("next_cycle_at", { withTimezone: true }),
 });
 
 export const groupMembers = pgTable("group_members", {
@@ -50,6 +53,9 @@ export const groupMembers = pgTable("group_members", {
 export const dutyTasks = pgTable("duty_tasks", {
   id: uuid("id").defaultRandom().primaryKey(), groupId: uuid("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
   title: text("title").notNull(), scheduleLabel: text("schedule_label"),
+  dueAt: timestamp("due_at", { withTimezone: true }),
+  proofUrl: text("proof_url"),
+  proofNote: text("proof_note"),
   isCompleted: boolean("is_completed").notNull().default(false),
   completedAt: timestamp("completed_at", { withTimezone: true }),
   completedBy: text("completed_by").references(() => users.id, { onDelete: "set null" }),
@@ -94,4 +100,18 @@ export const dutySwapRequests = pgTable("duty_swap_requests", {
   uniqueIndex("duty_swap_accepted_task_cycle_idx")
     .on(table.taskId, table.cycleNumber)
     .where(sql`${table.status} = 'accepted'`),
+]);
+
+export const appNotifications = pgTable("app_notifications", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  groupId: uuid("group_id").references(() => groups.id, { onDelete: "cascade" }),
+  type: appNotificationType("type").notNull(),
+  title: text("title").notNull(),
+  body: text("body").notNull(),
+  link: text("link"),
+  readAt: timestamp("read_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("app_notifications_user_created_idx").on(table.userId, table.createdAt),
 ]);

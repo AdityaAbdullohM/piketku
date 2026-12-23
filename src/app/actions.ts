@@ -1,14 +1,18 @@
 "use server";
 
-import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { auth } from "@/auth";
 import { db } from "@/db";
-import { dutyAssignments, dutySwapRequests, dutyTaskCompletions, dutyTasks, groupMembers, groups, users } from "@/db/schema";
+import { appNotifications, dutyAssignments, dutySwapRequests, dutyTaskCompletions, dutyTasks, groupMembers, groups, users } from "@/db/schema";
 
 const groupInput = z.string().trim().min(2).max(80);
-const taskInput = z.object({ title: z.string().trim().min(2).max(100), schedule: z.string().trim().max(40).optional() });
+const taskInput = z.object({
+  title: z.string().trim().min(2).max(100),
+  schedule: z.string().trim().max(40).optional(),
+  dueAt: z.string().datetime({ offset: true }).optional().nullable(),
+});
 const taskSwapInput = z.object({
   groupId: z.string().uuid(),
   taskId: z.string().uuid(),
@@ -56,6 +60,17 @@ async function effectiveAssignees(database: AppDatabase, taskId: string, cycleNu
   return [...assigneeIds];
 }
 
+async function createNotification(
+  database: AppDatabase,
+  userId: string,
+  groupId: string,
+  type: "swap_request" | "swap_response" | "task_reminder" | "cycle_reset" | "task_completed",
+  title: string,
+  body: string,
+) {
+  await database.insert(appNotifications).values({ userId, groupId, type, title, body });
+}
+
 export async function getDashboard(selectedGroupId?: string) {
   const { userId, db } = await context();
   const now = new Date();
@@ -67,6 +82,8 @@ export async function getDashboard(selectedGroupId?: string) {
     name: groups.name,
     inviteCode: groups.inviteCode,
     cycleNumber: groups.cycleNumber,
+    cycleInterval: groups.cycleInterval,
+    nextCycleAt: groups.nextCycleAt,
   })
     .from(groupMembers).innerJoin(groups, eq(groupMembers.groupId, groups.id)).where(eq(groupMembers.userId, userId));
   const group = memberships.find((item) => item.groupId === selectedGroupId) ?? memberships[0];
@@ -83,6 +100,7 @@ export async function getDashboard(selectedGroupId?: string) {
   const members = memberRows.map((member) => ({ ...member, points: pointsByUser.get(member.id) ?? 0 }));
   const tasks = await db.select({
     id: dutyTasks.id, title: dutyTasks.title, schedule: dutyTasks.scheduleLabel,
+    dueAt: dutyTasks.dueAt, proofUrl: dutyTasks.proofUrl, proofNote: dutyTasks.proofNote,
     completed: dutyTasks.isCompleted, completedAt: dutyTasks.completedAt,
     completedBy: dutyTasks.completedBy, order: dutyTasks.orderIndex,
   }).from(dutyTasks).where(eq(dutyTasks.groupId, group.groupId)).orderBy(asc(dutyTasks.orderIndex), asc(dutyTasks.title));
@@ -91,11 +109,17 @@ export async function getDashboard(selectedGroupId?: string) {
     eq(dutySwapRequests.groupId, group.groupId),
     eq(dutySwapRequests.cycleNumber, group.cycleNumber),
   )).orderBy(asc(dutySwapRequests.createdAt)) : [];
+  const notifications = await db.select()
+    .from(appNotifications)
+    .where(eq(appNotifications.userId, userId))
+    .orderBy(desc(appNotifications.createdAt))
+    .limit(30);
   return {
     user: profile,
     group: { ...group, id: group.groupId, role: group.role },
     groups: memberships,
     members,
+    notifications,
     swapRequests,
     tasks: tasks.map((task) => {
       const taskSwaps = swapRequests.filter((swap) => swap.taskId === task.id);
@@ -161,14 +185,20 @@ export async function joinGroup(code: string) {
   return group.id;
 }
 
-export async function addTask(groupId: string, input: { title: string; schedule?: string }) {
+export async function addTask(groupId: string, input: { title: string; schedule?: string; dueAt?: string | null }) {
   const parsed = taskInput.safeParse(input);
   if (!parsed.success) throw new Error("Isi nama tugas (2–100 karakter) dan jadwal maksimal 40 karakter.");
   const { userId, db } = await context();
   const member = await requireMember(groupId, userId);
   if (member.role !== "admin") throw new Error("Hanya koordinator yang dapat menambah tugas.");
   const [position] = await db.select({ count: sql<number>`count(*)::int` }).from(dutyTasks).where(eq(dutyTasks.groupId, groupId));
-  await db.insert(dutyTasks).values({ groupId, title: parsed.data.title, scheduleLabel: parsed.data.schedule || null, orderIndex: position.count });
+  await db.insert(dutyTasks).values({
+    groupId,
+    title: parsed.data.title,
+    scheduleLabel: parsed.data.schedule || null,
+    dueAt: parsed.data.dueAt ? new Date(parsed.data.dueAt) : null,
+    orderIndex: position.count,
+  });
   revalidatePath("/");
 }
 
@@ -188,6 +218,7 @@ export async function requestTaskSwap(groupId: string, taskId: string, targetId:
 
   const [task] = await db.select({
     id: dutyTasks.id,
+    title: dutyTasks.title,
     isCompleted: dutyTasks.isCompleted,
     cycleNumber: groups.cycleNumber,
   }).from(dutyTasks).innerJoin(groups, eq(dutyTasks.groupId, groups.id))
@@ -220,6 +251,9 @@ export async function requestTaskSwap(groupId: string, taskId: string, targetId:
     reason: parsed.data.reason || null,
     expiresAt: new Date(Date.now() + TASK_SWAP_EXPIRATION_MS),
   });
+  await createNotification(db, target.userId, parsed.data.groupId, "swap_request",
+    "Permintaan tukar piket",
+    `Ada permintaan tukar untuk tugas "${task.title}".`);
   revalidatePath("/");
 }
 
@@ -242,6 +276,7 @@ export async function respondToTaskSwap(requestId: string, accept: boolean) {
 
   const [task] = await db.select({
     id: dutyTasks.id,
+    title: dutyTasks.title,
     isCompleted: dutyTasks.isCompleted,
     cycleNumber: groups.cycleNumber,
   }).from(dutyTasks).innerJoin(groups, eq(dutyTasks.groupId, groups.id))
@@ -258,6 +293,9 @@ export async function respondToTaskSwap(requestId: string, accept: boolean) {
       .where(and(eq(dutySwapRequests.id, request.id), eq(dutySwapRequests.status, "pending")))
       .returning({ id: dutySwapRequests.id });
     if (!declined) throw new Error("Permintaan sudah direspons.");
+    await createNotification(db, request.requesterId, request.groupId, "swap_response",
+      "Permintaan tukar ditolak",
+      `Permintaan tukar untuk tugas "${task.title}" ditolak.`);
     revalidatePath("/");
     return;
   }
@@ -277,6 +315,9 @@ export async function respondToTaskSwap(requestId: string, accept: boolean) {
       eq(dutySwapRequests.targetId, userId),
     )).returning({ id: dutySwapRequests.id });
   if (!accepted) throw new Error("Permintaan sudah direspons.");
+  await createNotification(db, request.requesterId, request.groupId, "swap_response",
+    "Permintaan tukar diterima",
+    `Permintaan tukar untuk tugas "${task.title}" telah disetujui.`);
   revalidatePath("/");
 }
 
@@ -370,6 +411,48 @@ export async function randomizeTasks(groupId: string) {
     await db.insert(dutyAssignments).values({ taskId: task.id, userId: assigned.userId }).onConflictDoNothing();
     workload.set(assigned.userId, minWorkload + 1);
   }
+  revalidatePath("/");
+}
+
+export async function saveTaskProof(groupId: string, taskId: string, proofUrl: string, proofNote: string) {
+  const parsed = z.object({
+    proofUrl: z.string().trim().url().max(500).optional().or(z.literal("")),
+    proofNote: z.string().trim().max(300),
+  }).safeParse({ proofUrl, proofNote });
+  if (!parsed.success) throw new Error("Tautan atau catatan bukti tidak valid.");
+  const { userId, db } = await context();
+  await requireMember(groupId, userId);
+  const [task] = await db.select({ id: dutyTasks.id }).from(dutyTasks)
+    .where(and(eq(dutyTasks.id, taskId), eq(dutyTasks.groupId, groupId))).limit(1);
+  if (!task) throw new Error("Tugas tidak ditemukan.");
+  await db.update(dutyTasks).set({
+    proofUrl: parsed.data.proofUrl || null,
+    proofNote: parsed.data.proofNote || null,
+  }).where(eq(dutyTasks.id, taskId));
+  revalidatePath("/");
+}
+
+export async function markNotificationsRead(notificationIds: string[]) {
+  const { userId, db } = await context();
+  const ids = notificationIds.filter((id) => z.string().uuid().safeParse(id).success);
+  if (!ids.length) return;
+  await db.update(appNotifications).set({ readAt: new Date() })
+    .where(and(eq(appNotifications.userId, userId), inArray(appNotifications.id, ids)));
+  revalidatePath("/");
+}
+
+export async function setCycleSchedule(groupId: string, interval: "manual" | "daily" | "weekly" | "monthly") {
+  const { userId, db } = await context();
+  const member = await requireMember(groupId, userId);
+  if (member.role !== "admin") throw new Error("Hanya koordinator yang dapat mengatur siklus.");
+  const now = new Date();
+  const next = interval === "manual" ? null : new Date(now);
+  if (next) {
+    if (interval === "daily") next.setDate(next.getDate() + 1);
+    if (interval === "weekly") next.setDate(next.getDate() + 7);
+    if (interval === "monthly") next.setMonth(next.getMonth() + 1);
+  }
+  await db.update(groups).set({ cycleInterval: interval, nextCycleAt: next }).where(eq(groups.id, groupId));
   revalidatePath("/");
 }
 
